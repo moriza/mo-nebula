@@ -1,0 +1,18 @@
+# backups
+*.bak
+.mo-nebula.html.bak
+
+# OS / tooling
+.DS_Store
+__pycache__/
+
+# scratch test scripts and outputs
+test*.py
+test*.json
+probe.py
+lag*.py
+
+
+# local-only
+shots/
+shots-v*/

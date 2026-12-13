@@ -1,0 +1,1412 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="robots" content="noindex">
+<title>Mo Nebula</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Ccircle cx='16' cy='16' r='11' fill='%23b9a4ff'/%3E%3Ccircle cx='22' cy='11' r='4' fill='%23ffd36e'/%3E%3C/svg%3E">
+
+<!--
+  Mo Nebula — interaction + atmosphere sketch (v0)
+  -----------------------------------------------
+  One self-contained file. Open it in a browser (needs internet once, for the three.js CDN import map).
+  All content is placeholder. Nothing here is real portfolio copy.
+
+  Try it:
+    mo-nebula.html                    normal state
+    mo-nebula.html?token=microsoft    role token: two nodes glow and float forward
+
+  Views:
+    overview   default after the fly-in: zoomed out so the Star, all 6 satellites and the nebula fit on screen. No cards.
+    closeup    tap/click the Star: camera glides in, the card carousel appears. "← Zoom out" or Esc goes back.
+    (the little pill at bottom-left toggles the test token live)
+
+  Map of the code (search for the "SECTION n" banners in the script):
+    1 CONFIG        tokens, tuning numbers, placeholder text
+    2 SCENE SETUP   renderer, camera, lights, stars
+    3 STAR          low-poly noise-displaced sphere + atmosphere rim
+    4 NODES         orbiting skill nodes + faint connecting lines + test labels
+    5 NEBULA        drifting noise-shader wisps (additive billboards)
+    6 TOKEN LAYER   ?token= handling, glow + float-forward
+    7 WISP REVEAL   hover/tap a wisp -> branch nodes appear, then collapse
+    8 MODALS        one shared modal (X, Esc, backdrop)
+    9 CAROUSEL      overlapping card carousel (HTML/CSS overlay)
+   10 INPUT         pointer events + raycasting (mouse and touch), tap the Star to zoom in
+   12 VIEWS         overview <-> Star close-up camera transitions
+   11 INTRO + LOOP  fly-in to the zoomed-out overview, then the animation loop
+-->
+
+<style>
+  :root {
+    --ink: #07060f;
+    --ink-2: #120f26;
+    --text: #efeaff;
+    --muted: #a79fcb;
+    --sun: #ffd36e;
+    --lilac: #b9a4ff;
+    --coral: #ff8a7a;
+    --teal: #7fe0d0;
+    --line: rgba(185, 164, 255, .28);
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: var(--ink); color: var(--text);
+    font-family: "Nunito", ui-rounded, system-ui, -apple-system, "Segoe UI", sans-serif;
+    overflow: hidden; -webkit-tap-highlight-color: transparent; }
+  #stage { position: fixed; inset: 0; }
+  #stage canvas { display: block; width: 100%; height: 100%; touch-action: none; }
+  #stage.pointing { cursor: pointer; }
+
+  /* ---- small DOM labels that follow 3D objects ---- */
+  #labels { position: fixed; inset: 0; pointer-events: none; overflow: hidden; }
+  .tag { position: absolute; left: 0; top: 0; font-size: 11px; letter-spacing: .06em; color: var(--text);
+    padding: 2px 7px; border-radius: 999px; background: rgba(18,15,38,.55); border: 1px solid var(--line);
+    white-space: nowrap; opacity: 0; will-change: transform, opacity; }
+  .tag.cat { font-size: 10px; letter-spacing: .04em; padding: 2px 8px; background: rgba(8,6,20,.5); white-space: nowrap; }
+  .tag.branch { font-size: 10px; background: rgba(255,211,110,.14); border-color: rgba(255,211,110,.45); }
+  .tag.hot { background: rgba(255,211,110,.3); }
+  .tag.section { font-size: 10px; font-weight: 800; letter-spacing: .16em; text-transform: uppercase; padding: 2px 8px;
+    background: rgba(8,6,20,.62); border-width: 1px; }
+  .tag.section.active { background: rgba(8,6,20,.8); box-shadow: 0 0 12px var(--sc, #fff); }
+
+  /* ---- HUD ---- */
+  .hud { position: fixed; z-index: 5; pointer-events: none; }
+  #title { left: max(16px, env(safe-area-inset-left)); top: max(14px, env(safe-area-inset-top));
+    font-weight: 800; letter-spacing: .14em; text-transform: uppercase; font-size: 13px; }
+  #title small { display: block; margin-top: 2px; font-weight: 600; letter-spacing: .08em; color: var(--muted); font-size: 10px; text-transform: none; }
+  #hint { right: max(16px, env(safe-area-inset-right)); top: max(14px, env(safe-area-inset-top)); max-width: 46vw;
+    text-align: right; font-size: 11px; color: var(--muted); opacity: 0; transition: opacity 1s; }
+  #hint.show { opacity: 1; }
+  #token { position: fixed; z-index: 6; left: max(16px, env(safe-area-inset-left)); bottom: max(14px, env(safe-area-inset-bottom));
+    display: inline-flex; align-items: center; gap: 7px; font: inherit; font-size: 11px; color: var(--muted);
+    background: rgba(18,15,38,.5); border: 1px solid var(--line); border-radius: 999px; padding: 4px 11px 4px 9px; cursor: pointer; }
+  #token .dot { width: 7px; height: 7px; border-radius: 50%; background: #5b5580; }
+  #token.on { color: var(--text); border-color: rgba(255,211,110,.6); }
+  #token.on .dot { background: var(--sun); box-shadow: 0 0 8px var(--sun); }
+  #fallback { position: fixed; inset: 0; display: none; place-items: center; text-align: center; padding: 24px; color: var(--muted); }
+
+  /* ---- card carousel ---- */
+  #carousel { position: fixed; z-index: 6; left: 0; right: 0; bottom: max(30px, env(safe-area-inset-bottom));
+    height: 210px; display: grid; place-items: center; opacity: 0; transform: translateY(24px);
+    transition: opacity .9s ease, transform .9s ease; pointer-events: none; --step: 118px; }
+  #carousel.show { opacity: 1; transform: none; }
+  #deck { position: relative; width: 150px; height: 190px; touch-action: pan-y; pointer-events: auto; }
+  .card { position: absolute; inset: 0; border-radius: 22px; padding: 0; font: inherit; color: var(--text); cursor: pointer;
+    border: 1px solid rgba(255,255,255,.18); display: grid; grid-template-rows: 1fr auto; justify-items: center; align-items: center; padding: 18px 12px 16px;
+    background: linear-gradient(160deg, rgba(40,32,80,.92), rgba(18,15,38,.94));
+    box-shadow: 0 14px 34px rgba(0,0,0,.5), inset 0 0 0 1px rgba(255,255,255,.04);
+    transform: translateX(calc(var(--off) * var(--step))) translateY(calc(var(--abs) * 8px)) rotate(calc(var(--off) * 7deg)) scale(calc(1 - var(--abs) * .12));
+    transition: transform .5s cubic-bezier(.2,.8,.2,1), opacity .4s; }
+  .card[data-front="true"] { border-color: rgba(255,211,110,.7); }
+  .card .glyph { width: 74px; height: 74px; border-radius: 50%; background: var(--g); box-shadow: 0 0 26px var(--gc); }
+  .card .label { font-weight: 800; font-size: 16px; letter-spacing: .02em; }
+  .arrow { position: absolute; top: 50%; translate: 0 -50%; width: 34px; height: 34px; border-radius: 50%; pointer-events: auto; cursor: pointer;
+    background: rgba(18,15,38,.6); border: 1px solid var(--line); color: var(--text); font: inherit; font-size: 18px; line-height: 1; z-index: 40; }
+  #prev { left: calc(50% - 222px); } #next { right: calc(50% - 222px); }
+  @media (max-width: 520px) { #carousel { --step: 84px; height: 190px; } #deck { width: 128px; height: 166px; }
+    #prev { left: 4px; width: 30px; height: 30px; } #next { right: 4px; width: 30px; height: 30px; } .card .glyph { width: 60px; height: 60px; } #hint { display: none; } }
+
+  /* ---- zoom-out button (only in the Star close-up) ---- */
+  #zoomout { position: fixed; z-index: 7; right: max(16px, env(safe-area-inset-right)); top: max(44px, calc(env(safe-area-inset-top) + 40px));
+    font: inherit; font-size: 12px; color: var(--text); background: rgba(18,15,38,.55); border: 1px solid var(--line); border-radius: 999px;
+    padding: 5px 13px; cursor: pointer; opacity: 0; pointer-events: none; transition: opacity .5s ease; }
+  #zoomout.show { opacity: 1; pointer-events: auto; }
+  #zoomout:hover { background: rgba(255,255,255,.14); }
+
+  /* ---- modal (shared by branch nodes and cards) ---- */
+  #modal { position: fixed; inset: 0; z-index: 20; display: grid; place-items: center; padding: 20px;
+    visibility: hidden; opacity: 0; transition: opacity .25s, visibility 0s .25s; }
+  #modal.open { visibility: visible; opacity: 1; transition: opacity .25s; }
+  #modal .backdrop { position: absolute; inset: 0; background: rgba(5,4,12,.62); backdrop-filter: blur(3px); }
+  #modal .panel { position: relative; width: min(440px, 100%); padding: 26px 26px 24px; border-radius: 22px;
+    background: linear-gradient(160deg, #241d4b, #120f26); border: 1px solid rgba(255,255,255,.16);
+    box-shadow: 0 30px 80px rgba(0,0,0,.6); transform: translateY(14px) scale(.97); transition: transform .3s cubic-bezier(.2,.8,.2,1); }
+  #modal.open .panel { transform: none; }
+  #modal.large .panel { width: min(620px, 100%); padding: 34px 32px 30px; min-height: 300px; }
+  #modal h2 { margin: 0 0 10px; font-size: 22px; letter-spacing: .01em; }
+  #modal.large h2 { font-size: 30px; }
+  #modal p { margin: 0 0 12px; line-height: 1.55; color: #d6cfef; font-size: 14.5px; }
+  #modal .x { position: absolute; right: 12px; top: 12px; width: 34px; height: 34px; border-radius: 50%; cursor: pointer;
+    background: rgba(255,255,255,.08); border: 0; color: var(--text); font-size: 20px; line-height: 1; }
+  #modal .x:hover, .arrow:hover { background: rgba(255,255,255,.18); }
+  :focus-visible { outline: 2px solid var(--sun); outline-offset: 2px; }
+  @media (prefers-reduced-motion: reduce) { * { transition-duration: .01s !important; } }
+</style>
+
+<script type="importmap">
+{ "imports": {
+    "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
+} }
+</script>
+</head>
+
+<body>
+  <div id="stage"></div>
+  <div id="labels"></div>
+
+  <div id="title" class="hud">Mo Nebula<small>interaction sketch · placeholder content</small></div>
+  <div id="hint" class="hud">Drag to orbit · tap the Star to zoom in · hover or tap a wisp</div>
+  <button id="zoomout" type="button">← Zoom out</button>
+  <button id="token" type="button" title="Toggle the test role token"><span class="dot"></span><span id="token-text"></span></button>
+
+  <!-- Card carousel (shown only in the Star close-up view) -->
+  <div id="carousel" aria-label="Cards">
+    <button class="arrow" id="prev" type="button" aria-label="Previous card">‹</button>
+    <div id="deck"></div>
+    <button class="arrow" id="next" type="button" aria-label="Next card">›</button>
+  </div>
+
+  <!-- One modal, reused by branch nodes and cards -->
+  <div id="modal" aria-hidden="true">
+    <div class="backdrop" data-close></div>
+    <div class="panel" role="dialog" aria-modal="true" aria-labelledby="modal-title">
+      <button class="x" type="button" aria-label="Close" data-close>×</button>
+      <h2 id="modal-title"></h2>
+      <div id="modal-body"></div>
+    </div>
+  </div>
+  <div id="fallback">This sketch needs WebGL and a connection to load three.js.</div>
+
+<script type="module">
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { mergeVertices } from 'three/addons/utils/BufferGeometryUtils.js';
+
+/* =====================================================================
+   SECTION 1 — CONFIG
+   Everything you are likely to tweak lives here.
+   ===================================================================== */
+
+// Role tokens. Add a key, list node ids (see NODES in section 4), done.
+//   glowNodes : node ids that glow brighter
+//   forward   : how far (world units) they float toward the camera
+const TOKENS = {
+  // glowNodes glow and float forward. `morph` swaps a node's shape while the token is on (stellated states).
+  microsoft: { glowNodes: ['n0', 'n1'], forward: 2.4,
+    morph: { n0: 'greatStellatedDodecahedron', n1: 'smallStellatedDodecahedron' } },
+  // example: studio: { glowNodes: ['n0'], forward: 1.8 },
+};
+
+const STAR_RADIUS = 1.7;             // was 2.4 (~70%): a compact center of gravity
+const STAR_TAP_RADIUS = 2.6;         // invisible tap target around the Star, so it stays easy to tap on phones
+
+// Branch nebulae: one per skill planet, orbiting further out and trailing behind it.
+const BRANCH_NEBULA = {
+  radialOffset: 2.0,     // nebula orbit radius = its planet's orbit radius + this (sits outside the planet's ring)
+  lagRadians: 0.45,      // how far behind its planet it trails, in radians (~26°), along the direction of travel
+  lagDamping: 1.6,       // how quickly the nebula settles into its trailing spot (higher = snappier)
+  size: 9.0,             // nebula quad size in world units (was 5.6): big enough to envelop its revealed branch nodes
+};
+const INTRO_SECONDS = 5;
+
+// The two camera views. `fit` = radius (world units) around the Star that must fit on screen; the camera distance is
+// computed from it and the screen aspect, so portrait phones back off far enough for all 6 skill planets and their outer nebulae.
+// `target` is the point the camera looks at. Close-up looks a little below the Star so the carousel has room at the bottom.
+const VIEWS = {
+  overview: { fit: 22.4, target: new THREE.Vector3(0, 0, 0) },
+  closeup:  { distance: 9.0, target: new THREE.Vector3(0, -0.6, 0), portraitFactor: 1.35 },   // pulled in to suit the smaller Star
+};
+// Star sections: one per carousel card (same order as CARDS). yaw/pitch say where the section sits on the Star's own
+// surface (degrees). In the close-up, the Star turns so the centered card's section faces the viewer.
+const STAR_SECTIONS = [
+  { card: 'Artist',       yaw:   0, pitch:  14, tint: '#ffb52e' },   // warm amber / gold
+  { card: 'Explorer',     yaw:  90, pitch: -18, tint: '#14d6cc' },   // vivid teal / cyan
+  { card: 'Team Builder', yaw: 180, pitch:  10, tint: '#9b6bff' },   // rich lilac / violet
+  { card: 'Wildcard',     yaw: 270, pitch: -14, tint: '#ff5f8f' },   // warm coral / magenta
+];
+const FPO_SCALE = 0.2;               // FPO landmarks + ground rings are 20% of their previous size (scaled down 80%)
+const FPO_EMBED = 0.015;             // how far the FPO base is sunk into the terrain, so there is no floating gap
+const SECTION_VIEW_TILT = 25;        // degrees the focused area sits above dead-centre, so its landmark is seen in 3/4 profile
+const STAR_DETAIL = 6;               // Star sphere subdivision (was 4); higher = smoother terrain
+const SECTION_TINT = 0.92;           // how strongly a section colours the terrain (0 = invisible, 1 = full colour)
+const STAR_TURN_SECONDS = 0.9;       // length of the eased turn to a card's area
+const STAR_SPIN_SPEED = 0.035;       // overview idle spin, radians per second
+
+const ZOOM_SECONDS = 1.6;            // overview <-> close-up transition length
+const REVEAL_HOLD_SECONDS = 4;       // how long branches stay out with no interaction
+const WISP_HIT_RADIUS = 0.32;        // in wisp UV units (0.5 = quad edge); smaller = harder to trigger
+
+const PLACEHOLDER = 'Placeholder text. Lorem ipsum dolor sit amet, consectetur adipiscing elit, sed do eiusmod tempor incididunt ut labore et dolore magna aliqua.';
+const PLACEHOLDER_LONG = [
+  PLACEHOLDER,
+  'Ut enim ad minim veniam, quis nostrud exercitation ullamco laboris nisi ut aliquip ex ea commodo consequat. Replace this with real content later.',
+];
+
+const CARDS = [
+  { label: 'Artist',       a: '#ffd36e', b: '#ff8a7a' },
+  { label: 'Explorer',     a: '#7fe0d0', b: '#5a7bff' },
+  { label: 'Team Builder', a: '#b9a4ff', b: '#ff9ed2' },
+  { label: 'Wildcard',     a: '#ffb36b', b: '#b9a4ff' },  // 4th placeholder card; delete this line for three
+];
+
+const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+/* =====================================================================
+   SECTION 2 — SCENE SETUP
+   ===================================================================== */
+const stage = document.getElementById('stage');
+let renderer;
+try {
+  renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
+} catch (err) {
+  document.getElementById('fallback').style.display = 'grid';
+  throw err;
+}
+renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));   // cap for performance
+renderer.setSize(innerWidth, innerHeight);
+renderer.setClearColor(0x07060f);
+stage.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(50, innerWidth / innerHeight, 0.1, 400);
+
+// Lights: warm key from one side, cool fill from the other, so the star reads as faceted.
+scene.add(new THREE.HemisphereLight(0x9a8fff, 0x2a1a48, 1.3));
+const key = new THREE.DirectionalLight(0xffe2b0, 2.2);
+key.position.set(6, 4, 5);
+scene.add(key);
+const rim = new THREE.DirectionalLight(0x6a8bff, 1.1);
+rim.position.set(-6, -2, -4);
+scene.add(rim);
+
+// Shared soft round glow texture (used for halos and stars).
+const glowTex = (() => {
+  const c = document.createElement('canvas'); c.width = c.height = 128;
+  const g = c.getContext('2d'), grad = g.createRadialGradient(64, 64, 0, 64, 64, 64);
+  grad.addColorStop(0, 'rgba(255,255,255,1)');
+  grad.addColorStop(0.25, 'rgba(255,255,255,.45)');
+  grad.addColorStop(1, 'rgba(255,255,255,0)');
+  g.fillStyle = grad; g.fillRect(0, 0, 128, 128);
+  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; return t;
+})();
+
+// Star field: one Points draw call.
+const stars = (() => {
+  const N = 1400, pos = new Float32Array(N * 3), col = new Float32Array(N * 3), c = new THREE.Color();
+  for (let i = 0; i < N; i++) {
+    const r = 90 + Math.random() * 90, u = Math.random() * 2 - 1, th = Math.random() * Math.PI * 2, s = Math.sqrt(1 - u * u);
+    pos.set([r * s * Math.cos(th), r * u, r * s * Math.sin(th)], i * 3);
+    c.setHSL(0.6 + Math.random() * 0.2, 0.5, 0.65 + Math.random() * 0.3); col.set([c.r, c.g, c.b], i * 3);
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+  g.setAttribute('color', new THREE.BufferAttribute(col, 3));
+  const m = new THREE.PointsMaterial({ size: 1.7, sizeAttenuation: false, vertexColors: true, transparent: true, opacity: 0.85, depthWrite: false });
+  const p = new THREE.Points(g, m); scene.add(p); return p;
+})();
+
+/* =====================================================================
+   SECTION 3 — STAR (MoDo's Star / center of gravity)
+   Icosphere with value-noise displacement. Low areas are clamped flat so they read as sea.
+   ===================================================================== */
+
+// Tiny 3D value noise + fbm (0..1). Good enough for terrain, no library needed.
+function hash3(x, y, z) { const h = Math.sin(x * 127.1 + y * 311.7 + z * 74.7) * 43758.5453; return h - Math.floor(h); }
+function vnoise(x, y, z) {
+  const xi = Math.floor(x), yi = Math.floor(y), zi = Math.floor(z);
+  const xf = x - xi, yf = y - yi, zf = z - zi;
+  const u = xf * xf * (3 - 2 * xf), v = yf * yf * (3 - 2 * yf), w = zf * zf * (3 - 2 * zf);
+  const l = (a, b, t) => a + (b - a) * t;
+  return l(
+    l(l(hash3(xi, yi, zi), hash3(xi + 1, yi, zi), u), l(hash3(xi, yi + 1, zi), hash3(xi + 1, yi + 1, zi), u), v),
+    l(l(hash3(xi, yi, zi + 1), hash3(xi + 1, yi, zi + 1), u), l(hash3(xi, yi + 1, zi + 1), hash3(xi + 1, yi + 1, zi + 1), u), v), w);
+}
+function fbm3(x, y, z) { let s = 0, a = 0.5, n = 0; for (let i = 0; i < 4; i++) { s += a * vnoise(x, y, z); n += a; x *= 2.1; y *= 2.1; z *= 2.1; a *= 0.5; } return s / n; }
+
+// unit direction of each section on the Star's surface (local space)
+const SECTION_DIRS = STAR_SECTIONS.map(s => {
+  const yaw = THREE.MathUtils.degToRad(s.yaw), pitch = THREE.MathUtils.degToRad(s.pitch);
+  return new THREE.Vector3(Math.sin(yaw) * Math.cos(pitch), Math.sin(pitch), Math.cos(yaw) * Math.cos(pitch));
+});
+const SECTION_COLORS = STAR_SECTIONS.map(s => new THREE.Color(s.tint));
+
+/* Surface markers for the 4 Star areas: a faint ground ring + an upright low-poly FPO landmark at the centre,
+   plus a label anchor. All are children of the Star mesh, so they turn with it. */
+const sectionMarkers = [];
+function terrainRadius(dir) {          // same displacement formula as the Star geometry
+  const n = fbm3(dir.x * 1.7 + 3.1, dir.y * 1.7 + 1.7, dir.z * 1.7 + 5.3);
+  return STAR_RADIUS * (1 + Math.max(n - 0.47, 0) * 1.5);
+}
+
+/* FPO ("for placement only") landmarks — one per Star area.
+   SWAP FOR YOUR OWN MODEL LATER: replace the body of the matching case with
+     loader.load('your-model.glb', gltf => group.add(gltf.scene));
+   Each landmark is built along local +Y (up, out of the surface) and stands on y = 0.
+   Materials are collected in group.userData.mats so the highlight can make them glow. */
+function buildSectionFpoLandmark(section) {
+  const col = new THREE.Color(section.tint);
+  const g = new THREE.Group(); g.name = 'fpo-' + section.card.toLowerCase().replace(/\s+/g, '-');
+  const mats = [];
+  const body = (c = col, e = 0.6) => { const m = new THREE.MeshStandardMaterial({ color: c, emissive: c, emissiveIntensity: e, flatShading: true, roughness: 0.6 }); mats.push(m); return m; };
+  const white = new THREE.Color('#fff6e6');
+  const add = (geo, mat, x = 0, y = 0, z = 0) => { const o = new THREE.Mesh(geo, mat); o.position.set(x, y, z); g.add(o); return o; };
+  const base = add(new THREE.CylinderGeometry(0.17, 0.21, 0.05, 8), body(col.clone().multiplyScalar(0.6), 0.1), 0, 0.025, 0);
+  switch (section.card) {
+    case 'Artist': {                          // flag on a pole (pennant)
+      add(new THREE.CylinderGeometry(0.04, 0.045, 0.72, 6), body(white, 0.15), 0, 0.4, 0);
+      const flag = new THREE.Shape(); flag.moveTo(0, 0); flag.lineTo(0.34, -0.1); flag.lineTo(0, -0.2); flag.closePath();
+      const f = add(new THREE.ShapeGeometry(flag), body(col, 0.45), 0.02, 0.74, 0);
+      f.material.side = THREE.DoubleSide;
+      add(new THREE.SphereGeometry(0.035, 6, 4), body(white, 0.6), 0, 0.77, 0);
+      break; }
+    case 'Explorer': {                        // tiny space station: hub, ring, solar panels, dish
+      add(new THREE.CylinderGeometry(0.05, 0.06, 0.22, 6), body(white, 0.1), 0, 0.15, 0);
+      add(new THREE.CylinderGeometry(0.09, 0.09, 0.16, 8), body(col, 0.3), 0, 0.36, 0);
+      const ring = add(new THREE.TorusGeometry(0.2, 0.03, 6, 20), body(white, 0.25), 0, 0.36, 0); ring.rotation.x = Math.PI / 2;
+      for (const sx of [-1, 1]) add(new THREE.BoxGeometry(0.16, 0.03, 0.09), body(col.clone().offsetHSL(0, 0, -0.1), 0.35), sx * 0.3, 0.36, 0);
+      const dish = add(new THREE.SphereGeometry(0.1, 10, 5, 0, Math.PI * 2, 0, Math.PI / 2), body(white, 0.2), 0, 0.5, 0);
+      dish.rotation.x = -0.6; dish.material.side = THREE.DoubleSide;
+      break; }
+    case 'Team Builder': {                    // clustered habitat domes + twin towers
+      add(new THREE.SphereGeometry(0.16, 10, 6, 0, Math.PI * 2, 0, Math.PI / 2), body(col, 0.3), 0, 0.05, 0.02);
+      add(new THREE.SphereGeometry(0.1, 8, 5, 0, Math.PI * 2, 0, Math.PI / 2), body(white, 0.2), -0.2, 0.05, -0.06);
+      for (const sx of [-1, 1]) {
+        add(new THREE.CylinderGeometry(0.045, 0.055, 0.42, 6), body(col.clone().lerp(white, 0.25), 0.3), sx * 0.13 + 0.1, 0.26, -0.08);
+        add(new THREE.ConeGeometry(0.06, 0.09, 6), body(white, 0.4), sx * 0.13 + 0.1, 0.51, -0.08);
+      }
+      add(new THREE.BoxGeometry(0.2, 0.045, 0.045), body(white, 0.3), 0.1, 0.36, -0.08);   // bridge between the towers
+      break; }
+    case 'Wildcard': {                        // tilted beacon spire + floating crystal
+      const spire = add(new THREE.ConeGeometry(0.09, 0.56, 5), body(col.clone().lerp(white, 0.35), 0.7), 0, 0.3, 0); spire.rotation.z = 0.3;   // tilt the other way so it doesn't fold back over its base
+      const cr = add(new THREE.OctahedronGeometry(0.15, 0), body(col.clone().lerp(white, 0.45), 0.9), -0.16, 0.72, 0); cr.scale.y = 1.5;
+      cr.name = 'float';
+      break; }
+  }
+  g.userData.mats = mats;
+  g.userData.height = section.card === 'Wildcard' ? 0.9 : section.card === 'Artist' ? 0.8 : 0.62;
+  return g;
+}
+
+function buildSectionMarkers(mesh) {
+  STAR_SECTIONS.forEach((sec, i) => {
+    const dir = SECTION_DIRS[i], col = SECTION_COLORS[i];
+    const g = new THREE.Group();
+    // planted flush: base sits FPO_EMBED below the displaced terrain radius at this point
+    g.position.copy(dir).multiplyScalar(terrainRadius(dir) - FPO_EMBED);
+    g.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir);   // local +Y = outward radial normal (through the Star's centre)
+    // ground ring + foundation pad, flat on the tangent plane, sized to the miniature landmark
+    const ring = new THREE.Mesh(new THREE.TorusGeometry(0.4, 0.03, 8, 48),
+      new THREE.MeshBasicMaterial({ color: col, transparent: true, opacity: 0.6, depthWrite: false }));
+    ring.rotation.x = Math.PI / 2; ring.position.y = FPO_EMBED + 0.004; ring.scale.setScalar(FPO_SCALE);
+    const halo = new THREE.Mesh(new THREE.RingGeometry(0.26, 0.54, 40),
+      new THREE.MeshBasicMaterial({ color: col, transparent: true, opacity: 0.16, side: THREE.DoubleSide, depthWrite: false, blending: THREE.AdditiveBlending }));
+    halo.rotation.x = -Math.PI / 2; halo.position.y = FPO_EMBED + 0.005; halo.scale.setScalar(FPO_SCALE);
+    const fpo = buildSectionFpoLandmark(sec);
+    fpo.scale.setScalar(2.0 * FPO_SCALE);      // previous size was 2.0; now 20% of that
+    // no lean: the landmark keeps identity rotation, so its +Y stays exactly along the radial normal
+    const glow = new THREE.Sprite(new THREE.SpriteMaterial({ map: glowTex, color: col, transparent: true, opacity: 0.5, depthWrite: false, blending: THREE.AdditiveBlending }));
+    glow.scale.setScalar(0.45 * FPO_SCALE * 2.2); glow.position.y = 0.03;
+    g.add(ring, halo, fpo, glow);
+    mesh.add(g);
+    // label anchor: radially outward, just past the tip of the landmark
+    const anchor = new THREE.Object3D();
+    anchor.position.copy(dir).multiplyScalar(terrainRadius(dir) + fpo.userData.height * 2.0 * FPO_SCALE + 0.03);
+    mesh.add(anchor);
+    const m = { i, sec, group: g, ring, halo, fpo, glow, anchor, level: 0 };
+    m.tag = addTag(sec.card, anchor, { cls: 'section', dy: -8, visible: () => m.labelVis });
+    m.tag.place = () => -8;                    // small screen-space lift above the tip
+    m.tag.el.style.borderColor = sec.tint; m.tag.el.style.setProperty('--sc', sec.tint);
+    m.labelVis = 0;
+    sectionMarkers.push(m);
+  });
+}
+
+let starMesh;
+const star = (() => {
+  // detail 6 = 20 * 7^2 = 980 faces... noticeably denser than detail 4 (500 faces). Welded into an indexed mesh so
+  // computeVertexNormals gives smooth, sculpted shading instead of flat facets.
+  let geo = new THREE.IcosahedronGeometry(STAR_RADIUS, STAR_DETAIL);
+  geo.deleteAttribute('normal'); geo.deleteAttribute('uv');
+  geo = mergeVertices(geo, 1e-4);
+  const p = geo.attributes.position, colors = new Float32Array(p.count * 3), v = new THREE.Vector3(), c = new THREE.Color();
+  const SEA = 0.47, stops = [   // height above sea -> color
+    [0.00, new THREE.Color('#2a3a8c')], [0.02, new THREE.Color('#3a8fb0')], [0.06, new THREE.Color('#7fd8b4')],
+    [0.11, new THREE.Color('#b9a4ff')], [0.17, new THREE.Color('#ff9a86')], [0.25, new THREE.Color('#ffe2a0')],
+  ];
+  for (let i = 0; i < p.count; i++) {
+    v.fromBufferAttribute(p, i).normalize();
+    const n = fbm3(v.x * 1.7 + 3.1, v.y * 1.7 + 1.7, v.z * 1.7 + 5.3);
+    const h = Math.max(n - SEA, 0);                        // 0 = sea
+    v.multiplyScalar(STAR_RADIUS * (1 + h * 1.5));
+    p.setXYZ(i, v.x, v.y, v.z);
+    let k = 0; while (k < stops.length - 2 && h > stops[k + 1][0]) k++;
+    c.copy(stops[k][1]).lerp(stops[k + 1][1], THREE.MathUtils.clamp((h - stops[k][0]) / (stops[k + 1][0] - stops[k][0]), 0, 1));
+    // section tint: blend toward the nearest section's colour, strongest at the section's centre
+    const dir = v.clone().normalize();
+    let best = 0, bestDot = -2;
+    SECTION_DIRS.forEach((d, j) => { const dt = dir.dot(d); if (dt > bestDot) { bestDot = dt; best = j; } });
+    c.lerp(SECTION_COLORS[best], SECTION_TINT * (0.45 + 0.55 * THREE.MathUtils.smoothstep(bestDot, 0.25, 0.8)));
+    colors.set([c.r, c.g, c.b], i * 3);
+  }
+  geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+  geo.computeVertexNormals();
+  const mesh = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ vertexColors: true, flatShading: false, roughness: 0.8, metalness: 0.0 }));
+  scene.add(mesh);
+  starMesh = mesh;   // markers are added after the DOM label layer exists (see below)
+
+  // Atmosphere rim: a slightly larger shell, brighter at the silhouette (fresnel), additive.
+  const atmo = new THREE.Mesh(new THREE.SphereGeometry(STAR_RADIUS * 1.16, 48, 32), new THREE.ShaderMaterial({
+    transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.FrontSide,
+    vertexShader: `varying vec3 vN; varying vec3 vV;
+      void main(){ vec4 mv = modelViewMatrix*vec4(position,1.); vN = normalize(normalMatrix*normal); vV = normalize(-mv.xyz); gl_Position = projectionMatrix*mv; }`,
+    fragmentShader: `varying vec3 vN; varying vec3 vV;
+      void main(){ float f = pow(1.-max(dot(normalize(vN),normalize(vV)),0.), 3.2); gl_FragColor = vec4(vec3(.55,.5,1.)*f, f*.75); }`,
+  }));
+  scene.add(atmo);
+
+  // Soft warm glow so the compact Star still reads as a glowing center of gravity.
+  const glow = new THREE.Sprite(new THREE.SpriteMaterial({ map: glowTex, color: 0xffd9a0, transparent: true, opacity: 0.55, depthWrite: false, blending: THREE.AdditiveBlending }));
+  glow.scale.setScalar(STAR_RADIUS * 4.2); scene.add(glow);
+
+  // Invisible, slightly larger sphere used only for tap/click picking.
+  const hit = new THREE.Mesh(new THREE.SphereGeometry(STAR_TAP_RADIUS, 16, 12), new THREE.MeshBasicMaterial({ visible: false }));
+  scene.add(hit); mesh.userData.hit = hit;
+  return mesh;
+})();
+
+/* =====================================================================
+   SECTION 3b — POLYHEDRA FACTORY
+   Procedural polyhedra for the category planets, branch nodes and stellated states.
+   Every solid is normalised so its vertices sit on (or, for stellations, reach) the given radius,
+   is non-indexed and flat shaded, and is checked so every triangle faces outward.
+   Use: createPolyhedronGeometry('snubCube', 1)  ·  POLYHEDRA lists the available type names.
+   ===================================================================== */
+const PHI = (1 + Math.sqrt(5)) / 2;
+const TRIBONACCI = 1.8392867552141612;   // real root of t³ = t² + t + 1
+
+// --- small helpers on plain [x,y,z] arrays ---
+const vSub = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+const vCross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+const vDot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+const vLen = a => Math.hypot(a[0], a[1], a[2]);
+const vNorm = a => { const l = vLen(a) || 1; return [a[0] / l, a[1] / l, a[2] / l]; };
+function dedupePts(list) {
+  const out = [];
+  for (const p of list) if (!out.some(q => vLen(vSub(p, q)) < 1e-7)) out.push(p);
+  return out;
+}
+function allSigns(p) {
+  const out = [];
+  for (const sx of [1, -1]) for (const sy of [1, -1]) for (const sz of [1, -1]) out.push([p[0] * sx, p[1] * sy, p[2] * sz]);
+  return out;
+}
+const allPerms = p => [[0,1,2],[0,2,1],[1,0,2],[1,2,0],[2,0,1],[2,1,0]].map(o => [p[o[0]], p[o[1]], p[o[2]]]);
+const cyclicPerms = p => [[0,1,2],[1,2,0],[2,0,1]].map(o => [p[o[0]], p[o[1]], p[o[2]]]);
+
+// --- vertex sets ---
+const V = {
+  tetrahedron: () => [[1,1,1],[1,-1,-1],[-1,1,-1],[-1,-1,1]],
+  cube: () => allSigns([1,1,1]),
+  octahedron: () => dedupePts(allPerms([1,0,0]).flatMap(allSigns)),
+  icosahedron: () => dedupePts([[0,1,PHI],[1,PHI,0],[PHI,0,1]].flatMap(cyclicPerms).flatMap(allSigns)),
+  dodecahedron: () => dedupePts([...allSigns([1,1,1]), ...[[0,1/PHI,PHI],[1/PHI,PHI,0],[PHI,0,1/PHI]].flatMap(cyclicPerms).flatMap(allSigns)]),
+  cuboctahedron: () => dedupePts(allPerms([1,1,0]).flatMap(allSigns)),                          // 12 vertices
+  truncatedOctahedron: () => dedupePts(allPerms([0,1,2]).flatMap(allSigns)),                    // 24 vertices
+  icosidodecahedron: () => dedupePts([                                                          // 30 vertices
+    ...allPerms([0,0,PHI]).flatMap(allSigns),
+    ...[[0.5, PHI/2, PHI*PHI/2]].flatMap(cyclicPerms).flatMap(allSigns)]),
+  snubCube: () => {                                                                             // 24 chiral vertices
+    const t = TRIBONACCI, base = [1, 1/t, t], out = [];
+    const even = [[0,1,2],[1,2,0],[2,0,1]], odd = [[0,2,1],[2,1,0],[1,0,2]];
+    for (const [perms, evenCount] of [[even, true], [odd, false]]) for (const o of perms) {
+      const p = [base[o[0]], base[o[1]], base[o[2]]];
+      for (const sx of [1,-1]) for (const sy of [1,-1]) for (const sz of [1,-1]) {
+        const minuses = [sx, sy, sz].filter(s => s < 0).length;
+        // even permutations with an even number of sign changes, odd permutations with an odd number
+        if ((minuses % 2 === 0) === evenCount) out.push([p[0]*sx, p[1]*sy, p[2]*sz]);
+      }
+    }
+    return dedupePts(out);
+  },
+};
+
+// Convex hull faces of a point set centred on the origin: returns faces as arrays of vertex indices,
+// each ordered counter-clockwise when seen from outside. Brute force over vertex triples (≤ 30 vertices, fine).
+function convexFaces(pts) {
+  const faces = [];
+  for (let i = 0; i < pts.length; i++) for (let j = i + 1; j < pts.length; j++) for (let k = j + 1; k < pts.length; k++) {
+    let n = vCross(vSub(pts[j], pts[i]), vSub(pts[k], pts[i]));
+    const L = vLen(n); if (L < 1e-9) continue;
+    n = n.map(x => x / L);
+    let d = vDot(n, pts[i]);
+    const ds = pts.map(p => vDot(n, p) - d);
+    if (Math.max(...ds) > 1e-7) {                       // some point in front: not a hull plane unless all are behind
+      if (Math.min(...ds) < -1e-7) continue;
+      n = n.map(x => -x); d = -d;                       // flip so the normal points outward
+    }
+    const on = []; pts.forEach((p, m) => { if (Math.abs(vDot(n, p) - d) < 1e-6) on.push(m); });
+    if (faces.some(f => f.idx.length === on.length && f.idx.every(m => on.includes(m)))) continue;
+    faces.push({ idx: orderAround(pts, on, n), n });
+  }
+  return faces;
+}
+// Sort coplanar vertex indices counter-clockwise around their centre, seen along normal n.
+function orderAround(pts, idx, n) {
+  const c = [0,1,2].map(a => idx.reduce((s, m) => s + pts[m][a], 0) / idx.length);
+  const u = vNorm(vSub(pts[idx[0]], c)), w = vCross(n, u);
+  return idx.slice().sort((a, b) => {
+    const pa = vSub(pts[a], c), pb = vSub(pts[b], c);
+    return Math.atan2(vDot(pa, w), vDot(pa, u)) - Math.atan2(vDot(pb, w), vDot(pb, u));
+  });
+}
+
+// Turn faces into a non-indexed BufferGeometry, fan-triangulating polygons, with outward winding enforced.
+// `insideRef(face)` gives a point the face normal must point away from (origin for convex solids).
+function facesToGeometry(pts, faces, insideRef = () => [0,0,0]) {
+  const pos = [];
+  for (const f of faces) {
+    const idx = f.idx;
+    for (let k = 1; k < idx.length - 1; k++) {
+      let tri = [pts[idx[0]], pts[idx[k]], pts[idx[k + 1]]];
+      const n = vCross(vSub(tri[1], tri[0]), vSub(tri[2], tri[0]));
+      const c = [0,1,2].map(a => (tri[0][a] + tri[1][a] + tri[2][a]) / 3);
+      if (vDot(n, vSub(c, insideRef(f))) < 0) tri = [tri[0], tri[2], tri[1]];   // make sure it faces outward
+      for (const p of tri) pos.push(p[0], p[1], p[2]);
+    }
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  g.computeVertexNormals();   // non-indexed => one normal per face => crisp flat facets
+  return g;
+}
+function normalizeRadius(pts, radius, pick = Math.max) {
+  const r = pick(...pts.map(vLen)) || 1;
+  return pts.map(p => p.map(x => x * radius / r));
+}
+
+// Stellate: put a pyramid on every face of a convex solid. `tipRatio` = apex distance from centre / inradius-like face distance.
+function stellate(basePts, radius, tipFactor) {
+  const pts = normalizeRadius(basePts, 1);
+  const faces = convexFaces(pts);
+  const out = [], outFaces = [];
+  const add = p => { out.push(p); return out.length - 1; };
+  for (const f of faces) {
+    const ring = f.idx.map(m => add(pts[m]));
+    const fc = [0,1,2].map(a => f.idx.reduce((s, m) => s + pts[m][a], 0) / f.idx.length);   // face centre
+    const apex = add(fc.map(x => x * tipFactor));                                         // pushed straight out from the face
+    for (let k = 0; k < ring.length; k++) outFaces.push({ idx: [ring[k], ring[(k + 1) % ring.length], apex], base: fc });
+  }
+  const maxR = Math.max(...out.map(vLen));
+  const scaled = out.map(p => p.map(x => x * radius / maxR));
+  // outward check reference: the pyramid's own face centre (each side face must point away from it)
+  return facesToGeometry(scaled, outFaces, f => f.base.map(x => x * radius / maxR));
+}
+
+const BUILDERS = {
+  tetrahedron:         r => facesToGeometry(normalizeRadius(V.tetrahedron(), r), convexFaces(V.tetrahedron())),
+  cube:                r => facesToGeometry(normalizeRadius(V.cube(), r), convexFaces(V.cube())),
+  octahedron:          r => facesToGeometry(normalizeRadius(V.octahedron(), r), convexFaces(V.octahedron())),
+  icosahedron:         r => facesToGeometry(normalizeRadius(V.icosahedron(), r), convexFaces(V.icosahedron())),
+  dodecahedron:        r => new THREE.DodecahedronGeometry(r, 0),
+  cuboctahedron:       r => facesToGeometry(normalizeRadius(V.cuboctahedron(), r), convexFaces(V.cuboctahedron())),
+  icosidodecahedron:   r => facesToGeometry(normalizeRadius(V.icosidodecahedron(), r), convexFaces(V.icosidodecahedron())),
+  truncatedOctahedron: r => facesToGeometry(normalizeRadius(V.truncatedOctahedron(), r), convexFaces(V.truncatedOctahedron())),
+  snubCube:            r => facesToGeometry(normalizeRadius(V.snubCube(), r), convexFaces(V.snubCube())),
+  // compound of two dual tetrahedra
+  stellaOctangula: r => {
+    const a = V.tetrahedron(), b = a.map(p => p.map(x => -x));
+    const ga = facesToGeometry(normalizeRadius(a, r), convexFaces(a)), gb = facesToGeometry(normalizeRadius(b, r), convexFaces(b));
+    const pos = [...ga.attributes.position.array, ...gb.attributes.position.array];
+    const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); g.computeVertexNormals();
+    return g;
+  },
+  // 12 pentagonal pyramids on a dodecahedron; tip distance = φ² × circumradius (Kepler–Poinsot)
+  smallStellatedDodecahedron: r => stellate(V.dodecahedron(), r, 1 + Math.sqrt(5)),   // apex height above the face = r_face * √5
+  // 20 triangular pyramids on an icosahedron; tall sharp spikes
+  greatStellatedDodecahedron: r => stellate(V.icosahedron(), r, 3.2),                  // tall sharp triangular spikes
+  // Optional variants (Kepler–Poinsot, intersecting faces) — swap in by name if you want them.
+  greatDodecahedron: r => {           // 12 pentagons through the vertices of an icosahedron
+    const pts = normalizeRadius(V.icosahedron(), r);
+    return facesToGeometry(pts, coplanarSets(pts, 5));
+  },
+  greatIcosahedron: r => {            // 20 triangles through the vertices of a dodecahedron
+    const pts = normalizeRadius(V.dodecahedron(), r);
+    return facesToGeometry(pts, coplanarSets(pts, 3, 6));
+  },
+};
+// Coplanar vertex sets of exactly `size` points (used by the great dodecahedron / great icosahedron).
+function coplanarSets(pts, minSize, size = minSize) {
+  const out = [];
+  for (let i = 0; i < pts.length; i++) for (let j = i + 1; j < pts.length; j++) for (let k = j + 1; k < pts.length; k++) {
+    let n = vCross(vSub(pts[j], pts[i]), vSub(pts[k], pts[i])); if (vLen(n) < 1e-9) continue; n = vNorm(n);
+    const on = []; pts.forEach((p, m) => { if (Math.abs(vDot(n, vSub(p, pts[i]))) < 1e-6) on.push(m); });
+    if (on.length !== size) continue;
+    if (out.some(f => f.idx.length === on.length && f.idx.every(m => on.includes(m)))) continue;
+    out.push({ idx: orderAround(pts, on, n), n });
+  }
+  return out;
+}
+const POLYHEDRA = Object.keys(BUILDERS);
+function createPolyhedronGeometry(type, radius = 1) {
+  if (!BUILDERS[type]) throw new Error('Unknown polyhedron: ' + type);
+  return BUILDERS[type](radius);
+}
+// Adds a faint edge highlight as a child of a mesh, to keep silhouettes readable.
+function addEdgeHighlight(mesh, color, opacity = 0.35, threshold = 12) {
+  const edges = new THREE.LineSegments(new THREE.EdgesGeometry(mesh.geometry, threshold),
+    new THREE.LineBasicMaterial({ color, transparent: true, opacity, depthWrite: false }));
+  mesh.add(edges); return edges;
+}
+// Validation: vertex count, NaNs, outward normals. Returns a report object.
+function validatePolyhedron(type) {
+  const g = createPolyhedronGeometry(type, 1), p = g.attributes.position.array;
+  let nan = false, inward = 0, tris = p.length / 9;
+  for (const x of p) if (!Number.isFinite(x)) nan = true;
+  for (let i = 0; i < p.length; i += 9) {
+    const a = [p[i], p[i+1], p[i+2]], b = [p[i+3], p[i+4], p[i+5]], c = [p[i+6], p[i+7], p[i+8]];
+    const n = vCross(vSub(b, a), vSub(c, a)), cen = [(a[0]+b[0]+c[0])/3, (a[1]+b[1]+c[1])/3, (a[2]+b[2]+c[2])/3];
+    if (vDot(n, cen) <= 0) inward++;
+  }
+  return { type, vertices: p.length / 3, triangles: tris, nan, inwardNormals: inward };
+}
+
+/* =====================================================================
+   SECTION 4 — NODES (skills as abstract orbiting bodies) + connecting lines
+   Ids are what TOKENS refers to. Only n1 and n3 get test labels.
+   ===================================================================== */
+// 5 top-level categories, each a distinct polyhedron, each paired with its own trailing branch nebula.
+// Planet size: `base` is the previous radius; `scale` shrinks it (0.40–0.80 = 40%–80% of before) so the planets are
+// smaller and varied. Final radius = base × scale. Tweak `scale` per planet.
+// Orbits: `rx` / `rz` are the semi-axes of each planet's ellipse in its own orbital plane (rx === rz = circular).
+// The orbits sit in strictly separated radial bands: for each consecutive pair,
+//   max(rx_i, rz_i) + size_i + ORBIT_SAFETY  <  min(rx_i+1, rz_i+1) - size_i+1
+// and the innermost orbit clears the Star (plus the token float-forward), so no two planets, and no planet and the
+// Star, can ever touch, at any time t. Check it yourself with MoNebula.orbitReport().
+const ORBIT_SAFETY = 0.4;
+const NODE_DEFS = [
+  { id: 'n0', label: 'Strategy, Service & Leadership',        poly: 'cuboctahedron',       rx: 5.6,  rz: 5.6,  base: 0.86, scale: 0.80, speed: 0.30,  tilt: [0.35, 0.0],  phase: 0.0, color: '#ffd36e' },   // circular
+  { id: 'n1', label: 'Learning Design & EdTech',              poly: 'icosidodecahedron',   rx: 8.3,  rz: 7.4,  base: 0.88, scale: 0.68, speed: -0.22, tilt: [-0.5, 0.4],  phase: 1.7, color: '#7fe0d0' },   // mild ellipse
+  { id: 'n2', label: 'AI & Prototyping',                      poly: 'snubCube',            rx: 9.9,  rz: 9.9,  base: 0.86, scale: 0.50, speed: 0.18,  tilt: [0.9, -0.3],  phase: 3.1, color: '#ff8a7a' },   // circular
+  { id: 'n3', label: 'Visual Systems & Data Visualization',   poly: 'truncatedOctahedron', rx: 13.0, rz: 11.4,  base: 0.88, scale: 0.58, speed: -0.14, tilt: [0.15, 0.8],  phase: 4.4, color: '#b9a4ff' },   // ellipse
+  { id: 'n4', label: 'Art Practice',                          poly: 'dodecahedron',        rx: 16.2, rz: 14.4, base: 0.86, scale: 0.42, speed: 0.12,  tilt: [-0.8, -0.6], phase: 5.5, color: '#ff9ed2' },   // ellipse
+];
+NODE_DEFS.forEach(d => { d.size = +(d.base * d.scale).toFixed(4); });   // edge lines, token stellated mesh, halo and label offset all follow `size`
+
+const nodes = NODE_DEFS.map(d => {
+  const col = new THREE.Color(d.color);
+  const mesh = new THREE.Mesh(createPolyhedronGeometry(d.poly, 1), new THREE.MeshStandardMaterial({
+    color: col, emissive: col, emissiveIntensity: 0.55, roughness: 0.45, flatShading: true }));
+  mesh.scale.setScalar(d.size);
+  const edges = addEdgeHighlight(mesh, 0xffffff, 0.28);   // subtle edge lines so each silhouette reads clearly
+  const halo = new THREE.Sprite(new THREE.SpriteMaterial({ map: glowTex, color: col, transparent: true, opacity: 0.35, depthWrite: false, blending: THREE.AdditiveBlending }));
+  // invisible, slightly generous tap target that follows the planet
+  const hit = new THREE.Mesh(new THREE.SphereGeometry(1, 12, 8), new THREE.MeshBasicMaterial({ visible: false }));
+  hit.scale.setScalar(Math.max(d.size * 1.5, 0.5)); mesh.add(hit);
+  scene.add(mesh, halo);
+  const orbit = new THREE.Quaternion().setFromEuler(new THREE.Euler(d.tilt[0], 0, d.tilt[1]));   // tilts the orbit plane
+  return { ...d, mesh, hit, edges, halo, orbit, shownPoly: d.poly, base: new THREE.Vector3(), pos: new THREE.Vector3(), tok: 0 };
+});
+const nodeById = Object.fromEntries(nodes.map(n => [n.id, n]));
+
+// Faint lines: star -> every node, plus node -> next node in a ring. One LineSegments, buffer rewritten per frame.
+const LINK_PAIRS = [...nodes.map((_, i) => [-1, i]), ...nodes.map((_, i) => [i, (i + 1) % nodes.length])];
+const linkGeo = new THREE.BufferGeometry();
+linkGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(LINK_PAIRS.length * 6), 3).setUsage(THREE.DynamicDrawUsage));
+const links = new THREE.LineSegments(linkGeo, new THREE.LineBasicMaterial({
+  color: 0xb9a4ff, transparent: true, opacity: 0.2, depthWrite: false, blending: THREE.AdditiveBlending }));
+links.frustumCulled = false;
+scene.add(links);
+
+function updateNodes(t) {
+  const camPos = camera.position, tmp = new THREE.Vector3();
+  for (const n of nodes) {
+    const a = n.phase + t * n.speed;
+    n.base.set(Math.cos(a) * n.rx, 0, Math.sin(a) * n.rz).applyQuaternion(n.orbit);
+    n.pos.copy(n.base);
+    // token layer: float toward camera along the view ray (this is the only place the token moves anything)
+    const f = n.tok * (n.tokForward || 0);
+    if (f > 0) n.pos.addScaledVector(tmp.copy(camPos).sub(n.base).normalize(), f);
+    n.mesh.position.copy(n.pos);
+    n.mesh.rotation.y = t * 0.25 + n.phase; n.mesh.rotation.x = t * 0.12;   // slow spin so the facets catch the light
+    // token morph: swap to the stellated shape while the token is on (and back when it turns off)
+    if (n.morphTo) {
+      const want = n.tok > 0.5 ? n.morphTo : n.poly;
+      if (n.shownPoly !== want) {
+        n.shownPoly = want;
+        n.mesh.geometry = createPolyhedronGeometry(want, 1);
+        n.edges.geometry = new THREE.EdgesGeometry(n.mesh.geometry, 12);
+      }
+    }
+    n.halo.position.copy(n.pos);
+    // glow: tok 0 -> normal, 1 -> bright
+    n.mesh.material.emissiveIntensity = 0.55 + n.tok * 0.75;   // bright but not blown out, so stellated facets stay readable
+    n.halo.material.opacity = 0.35 + n.tok * 0.55;
+    n.halo.scale.setScalar(n.size * (6 + n.tok * 7));
+  }
+  const arr = linkGeo.attributes.position.array, dir = new THREE.Vector3();
+  LINK_PAIRS.forEach(([a, b], i) => {
+    const B = nodes[b].pos;
+    const A = a < 0 ? dir.copy(B).normalize().multiplyScalar(STAR_RADIUS * 0.95) : nodes[a].pos;   // star end sits at the surface
+    arr.set([A.x, A.y, A.z, B.x, B.y, B.z], i * 6);
+  });
+  linkGeo.attributes.position.needsUpdate = true;
+}
+
+/* DOM labels that follow 3D things. Register with addTag(); updated in the loop. */
+const labelsEl = document.getElementById('labels');
+const tags = [];
+buildSectionMarkers(starMesh);
+function addTag(text, obj, { cls = '', dy = 18, visible = () => 1, occlude = false } = {}) {
+  const el = document.createElement('div'); el.className = 'tag ' + cls; el.textContent = text; labelsEl.appendChild(el);
+  const t = { el, obj, dy, visible, occlude }; tags.push(t); return t;
+}
+const _tp = new THREE.Vector3(), _tw = new THREE.Vector3(), _bw = new THREE.Vector3(), _aw = new THREE.Vector3(), _ray = new THREE.Vector3(), _ab = new THREE.Vector3();
+// True when the star sits between the camera and a point (so its label should hide).
+function behindStar(p) {
+  _ab.copy(p).sub(camera.position); const len = _ab.length(); _ab.divideScalar(len);
+  const t = THREE.MathUtils.clamp(-_ray.copy(camera.position).dot(_ab), 0, len);      // closest approach of the view ray to the origin
+  return _ray.copy(camera.position).addScaledVector(_ab, t).length() < STAR_RADIUS * 1.15 && t < len - 0.01;
+}
+function updateTags() {
+  const w = innerWidth, h = innerHeight;
+  for (const t of tags) {
+    const vis = t.visible();
+    if (vis <= 0.01) { t.el.style.opacity = 0; continue; }
+    t.obj.getWorldPosition(_tw);
+    _tp.copy(_tw).project(camera);   // world position, so tags on objects attached to the Star follow it
+    if (_tp.z > 1 || (t.occlude && behindStar(_tw))) { t.el.style.opacity = 0; continue; }
+    t.el.style.opacity = vis;
+    let dy = t.dy;
+    if (t.place) dy = t.place();   // section labels choose above/below depending on which way the landmark leans
+    t.el.style.transform = `translate(${(_tp.x * 0.5 + 0.5) * w}px, ${(-_tp.y * 0.5 + 0.5) * h + dy}px) translate(-50%, ${dy < 0 ? '-100%' : '0'})`;
+  }
+}
+nodes.filter(n => n.label).forEach(n => addTag(n.label, n.mesh, { cls: 'cat', dy: 0, occlude: true, visible: () => landed && view === 'overview' ? 0.9 : 0 }));
+// category labels sit just below their planet, offset by its on-screen size
+nodes.forEach(n => { const tg = tags.find(t => t.obj === n.mesh); if (tg) tg.place = () => 14 + n.size * 40; });
+
+/* =====================================================================
+   SECTION 5 — NEBULA (branch nebulae that follow their skill planets, plus faint backdrop haze)
+   Each wisp is a camera-facing quad with a cheap 2-octave noise shader, additive blending, no depth write.
+   A handful of draw calls, low frequency, so it stays light on phones.
+   ===================================================================== */
+const wispVert = `varying vec2 vUv; void main(){ vUv = uv; gl_Position = projectionMatrix*modelViewMatrix*vec4(position,1.); }`;
+const wispFrag = `
+  uniform float uTime, uSeed, uOpacity, uBoost; uniform vec3 uColorA, uColorB; varying vec2 vUv;
+  float hash(vec2 p){ return fract(sin(dot(p, vec2(127.1,311.7)))*43758.5453); }
+  float noise(vec2 p){ vec2 i=floor(p), f=fract(p); f=f*f*(3.-2.*f);
+    return mix(mix(hash(i),hash(i+vec2(1,0)),f.x), mix(hash(i+vec2(0,1)),hash(i+vec2(1,1)),f.x), f.y); }
+  float fbm(vec2 p){ float v=0., a=.5; for(int i=0;i<3;i++){ v+=a*noise(p); p=p*2.03+vec2(17.,9.); a*=.5; } return v; }
+  void main(){
+    vec2 p = vUv - .5;
+    float r = length(p)*2.;
+    float mask = smoothstep(1., .0, r);                             // wide, gentle falloff: no hard edge
+    mask = mask * mask * (3. - 2. * mask);
+    mask *= mix(.70, 1., smoothstep(.0, .6, r));                    // flatten the core so there is no bright hotspot in the middle
+    vec2 q = p*2.2 + uSeed*10.;
+    float n  = fbm(q + vec2(uTime*.020, -uTime*.013));              // slow drift
+    float n2 = fbm(q*1.6 - vec2(uTime*.015, uTime*.020) + n);
+    float n3 = fbm(q*3.1 + vec2(uTime*.011, uTime*.017) + n2);      // extra fine octave for a wispy texture
+    float dens = smoothstep(.22, .86, n*.45 + n2*.40 + n3*.25);     // broad, low-contrast density = hazy
+    dens = mix(.55, 1., dens);                                      // keep a soft base mist instead of dark gaps
+    vec3 col = mix(uColorA, uColorB, n2);
+    float a = dens * mask * uOpacity * .62 * (1. + uBoost*.55);     // lower overall intensity
+    gl_FragColor = vec4(col*(.85+uBoost*.25), a);
+  }`;
+
+// Branch nebulae: one per skill planet (see BRANCH_NEBULA in the config for radius offset and lag).
+// Each takes its planet's orbital plane, speed and colour family, so the pairing is easy to read.
+const NEBULA_COLORS = {   // [inner, outer] tint per planet
+  n0: ['#ffb347', '#ff6fb5'], n1: ['#2fd8c8', '#5a7bff'], n2: ['#ff6a8a', '#ffb36b'],
+  n3: ['#8a5cff', '#ff9ed2'], n4: ['#ff7ad9', '#7a5cff'], n5: ['#4f8cff', '#7fe0d0'],
+};
+// far backdrop haze (not interactive), kept very faint so the 6 branch nebulae carry the nebula layer
+const HAZE_DEFS = [
+  { pos: [-20, 6, -42], size: 48, a: '#2a1a7a', b: '#7a2a8a', op: 0.30 },
+  { pos: [24, -6, -48], size: 52, a: '#12306a', b: '#4a2a9a', op: 0.30 },
+];
+const wispGeo = new THREE.PlaneGeometry(1, 1);
+function makeWispMaterial(i, a, b, op) {
+  return new THREE.ShaderMaterial({
+    vertexShader: wispVert, fragmentShader: wispFrag, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
+    uniforms: { uTime: { value: 0 }, uSeed: { value: i * 1.37 + 0.5 }, uOpacity: { value: op }, uBoost: { value: 0 },
+      uColorA: { value: new THREE.Color(a) }, uColorB: { value: new THREE.Color(b) } },
+  });
+}
+const wisps = [];
+nodes.forEach((n, i) => {
+  const [a, b] = NEBULA_COLORS[n.id];
+  const mesh = new THREE.Mesh(wispGeo, makeWispMaterial(i, a, b, 1.1));
+  mesh.scale.setScalar(BRANCH_NEBULA.size); mesh.renderOrder = -1;   // draw behind nodes
+  scene.add(mesh);
+  // faint thread from the planet to its trailing nebula, so the pair reads as connected
+  const linkGeo = new THREE.BufferGeometry();
+  linkGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(6), 3).setUsage(THREE.DynamicDrawUsage));
+  const link = new THREE.LineSegments(linkGeo, new THREE.LineBasicMaterial({ color: new THREE.Color(n.color), transparent: true, opacity: 0.28, depthWrite: false, blending: THREE.AdditiveBlending }));
+  link.frustumCulled = false; scene.add(link);
+  wisps.push({ i, planet: n, mesh, link, linkGeo, size: BRANCH_NEBULA.size, interactive: true,
+    grow: BRANCH_NEBULA.radialOffset, lag: 0, pos: new THREE.Vector3(), boost: 0,
+    armed: true, reveal: { target: 0, amt: 0, idle: 0 }, branches: [] });
+});
+HAZE_DEFS.forEach((d, k) => {
+  const mesh = new THREE.Mesh(wispGeo, makeWispMaterial(10 + k, d.a, d.b, d.op * 0.8));
+  mesh.scale.setScalar(d.size); mesh.renderOrder = -2; scene.add(mesh);
+  wisps.push({ ...d, i: 10 + k, mesh, base: new THREE.Vector3(...d.pos), pos: new THREE.Vector3(...d.pos), boost: 0,
+    seed: k * 2.1, interactive: false, armed: true, reveal: { target: 0, amt: 0, idle: 0 }, branches: [] });
+});
+
+// Where a planet is on its orbit at angle a (before any token float-forward).
+const _ov = new THREE.Vector3();
+// Point on a planet's ellipse (semi-axes rx, rz) grown outward by `grow`, at parameter angle a.
+function orbitPoint(n, a, grow, out) { return out.set(Math.cos(a) * (n.rx + grow), 0, Math.sin(a) * (n.rz + grow)).applyQuaternion(n.orbit); }
+function orbitDistance(n, a, grow = 0) { return Math.hypot(Math.cos(a) * (n.rx + grow), Math.sin(a) * (n.rz + grow)); }
+
+// Faint orbit paths, so the mix of round and elliptical orbits is visible.
+nodes.forEach(n => {
+  const pts = []; for (let k = 0; k <= 160; k++) pts.push(orbitPoint(n, k / 160 * Math.PI * 2, 0, new THREE.Vector3()));
+  const line = new THREE.Line(new THREE.BufferGeometry().setFromPoints(pts), new THREE.LineBasicMaterial({ color: new THREE.Color(n.color), transparent: true, opacity: 0.16, depthWrite: false }));
+  scene.add(line);
+});
+// Mathematical non-collision report: radial bands + sampled pairwise distances over full orbits.
+function orbitReport() {
+  const tok = TOKENS.microsoft.forward;
+  const sorted = nodes.slice().sort((a, b) => Math.min(a.rx, a.rz) - Math.min(b.rx, b.rz));
+  const bands = sorted.map((n, i) => ({ id: n.id, rx: n.rx, rz: n.rz, circular: n.rx === n.rz, size: n.size,
+    outer: +(Math.max(n.rx, n.rz) + n.size).toFixed(3), inner: +(Math.min(n.rx, n.rz) - n.size).toFixed(3) }));
+  const gaps = []; for (let i = 0; i < sorted.length - 1; i++) { const a = sorted[i], b = sorted[i + 1];
+    gaps.push({ pair: a.id + '-' + b.id, lhs: +(Math.max(a.rx, a.rz) + a.size + ORBIT_SAFETY).toFixed(3), rhs: +(Math.min(b.rx, b.rz) - b.size).toFixed(3),
+      ok: Math.max(a.rx, a.rz) + a.size + ORBIT_SAFETY < Math.min(b.rx, b.rz) - b.size }); }
+  const inner = sorted[0];
+  const starGap = { lhs: +(STAR_RADIUS + tok + inner.size + ORBIT_SAFETY).toFixed(3), rhs: +(Math.min(inner.rx, inner.rz)).toFixed(3) }; starGap.ok = starGap.lhs < starGap.rhs;
+  // sample: every planet at many angles, independent of the others (worst case over all combinations is bounded by bands)
+  let minClear = Infinity, minPair = '';
+  const N = 360, P = new THREE.Vector3(), Q = new THREE.Vector3();
+  for (let i = 0; i < nodes.length; i++) for (let j = i + 1; j < nodes.length; j++) for (let u = 0; u < N; u++) {
+    orbitPoint(nodes[i], u / N * Math.PI * 2, 0, P);
+    for (let v = 0; v < N; v += 3) { orbitPoint(nodes[j], v / N * Math.PI * 2, 0, Q);
+      const c = P.distanceTo(Q) - nodes[i].size - nodes[j].size; if (c < minClear) { minClear = c; minPair = nodes[i].id + '-' + nodes[j].id; } }
+  }
+  return { bands, gaps, starGap, sampledMinClearance: +minClear.toFixed(3), sampledMinPair: minPair, allOk: gaps.every(g => g.ok) && starGap.ok && minClear > ORBIT_SAFETY };
+}
+
+function updateWisps(t, dt) {
+  for (const w of wisps) {
+    if (w.interactive) {
+      const n = w.planet;
+      // smooth damped lag: the nebula eases toward "planet angle minus the lag", so it visibly follows its planet
+      w.lag += (BRANCH_NEBULA.lagRadians - w.lag) * (1 - Math.exp(-dt * BRANCH_NEBULA.lagDamping));
+      const aPlanet = n.phase + t * n.speed;
+      const aNebula = aPlanet - Math.sign(n.speed) * w.lag;      // behind = opposite the direction of travel
+      orbitPoint(n, aNebula, w.grow, w.pos);
+      const arr = w.linkGeo.attributes.position.array;
+      arr.set([n.pos.x, n.pos.y, n.pos.z, w.pos.x, w.pos.y, w.pos.z]);
+      w.linkGeo.attributes.position.needsUpdate = true;
+    } else {
+      // slow bob so the backdrop haze never sits still
+      w.pos.set(w.base.x + Math.sin(t * 0.07 + w.seed) * 0.6, w.base.y + Math.cos(t * 0.05 + w.seed) * 0.4, w.base.z);
+    }
+    w.mesh.position.copy(w.pos);
+    w.mesh.quaternion.copy(camera.quaternion);   // billboard
+    w.mesh.material.uniforms.uTime.value = t;
+    const want = w.interactive && (w === hoverWisp || w.reveal.target > 0) ? 1 : 0;
+    w.boost += (want - w.boost) * (1 - Math.exp(-dt * 4));
+    w.mesh.material.uniforms.uBoost.value = w.boost;
+  }
+}
+
+/* =====================================================================
+   SECTION 6 — TOKEN LAYER
+   ?token=microsoft -> TOKENS.microsoft.glowNodes glow and float forward.
+   ===================================================================== */
+const tokenBtn = document.getElementById('token'), tokenText = document.getElementById('token-text');
+let tokenName = (new URLSearchParams(location.search).get('token') || '').trim().toLowerCase();
+let landedAt = Infinity;
+
+function applyToken(name) {
+  tokenName = name;
+  const cfg = TOKENS[name];
+  for (const n of nodes) { n.tokTarget = cfg && cfg.glowNodes.includes(n.id) ? 1 : 0; n.tokForward = cfg ? cfg.forward : 0; }
+  tokenBtn.classList.toggle('on', !!cfg);
+  tokenText.textContent = !name ? 'no token' : cfg ? `token: ${name}` : `token: ${name} (not configured)`;
+}
+function updateToken(t, dt) {
+  const ready = t > landedAt + 0.6;   // let the landing finish, then the adaptive layer kicks in
+  for (const n of nodes) {
+    const target = ready ? n.tokTarget || 0 : 0;
+    n.tok += (target - n.tok) * (1 - Math.exp(-dt * 2.2));
+  }
+}
+tokenBtn.addEventListener('click', () => {   // live toggle for demos; also keeps the URL in sync
+  const next = TOKENS[tokenName] ? '' : 'microsoft';
+  const url = new URL(location.href); next ? url.searchParams.set('token', next) : url.searchParams.delete('token');
+  history.replaceState(null, '', url); applyToken(next);
+});
+applyToken(tokenName);
+// remember which stellated shape each token-matched node morphs into
+for (const n of nodes) n.morphTo = TOKENS.microsoft.morph?.[n.id] || null;
+
+/* =====================================================================
+   SECTION 7 — WISP REVEAL
+   Hover (mouse) or tap (touch) a wisp -> 3 latent branch nodes spring out with tiny labels.
+   They collapse after REVEAL_HOLD_SECONDS of no interaction. Tapping a branch opens a modal.
+   ===================================================================== */
+const PLATONIC_CYCLE = ['octahedron', 'tetrahedron', 'icosahedron', 'cube'];
+const branchGeo = new THREE.OctahedronGeometry(0.17, 0), hitGeo = new THREE.SphereGeometry(0.7, 8, 6);
+// Where each branch settles, relative to its nebula, in the camera's view plane: [right, up] in world units.
+// All three sit on the OUTER side of the nebula (away from the Star), so they and their labels stay clear of the
+// skill planet, which trails inward and ahead of the nebula.
+const BRANCH_SPREAD = [[-1.9, 1.35], [1.9, 1.35], [0, 2.7]];
+const BRANCH_SCALE_DESKTOP = 1, BRANCH_SCALE_MOBILE = 1;
+// Branch offset k for nebula w, laid out in camera space and pushed to the side facing away from the Star.
+const _bo = new THREE.Vector3(), _bx = new THREE.Vector3(), _by = new THREE.Vector3(), _out = new THREE.Vector3();
+function branchOffset(w, k, out) {
+  const sc = innerWidth < 520 ? BRANCH_SCALE_MOBILE : BRANCH_SCALE_DESKTOP;
+  _bx.setFromMatrixColumn(camera.matrixWorld, 0);   // camera right
+  _by.setFromMatrixColumn(camera.matrixWorld, 1);   // camera up
+  // outward direction (Star -> nebula), projected onto the view plane
+  _out.copy(w.pos).normalize();
+  let ox = _out.dot(_bx), oy = _out.dot(_by);
+  const len = Math.hypot(ox, oy);
+  if (len < 0.15) { ox = 0; oy = 1; } else { ox /= len; oy /= len; }   // nebula near the line of sight: fall back to "up"
+  const [sx, sy] = BRANCH_SPREAD[k];
+  // rotate the spread so its local "up" points outward
+  const rx = sx * oy + sy * ox, ry = -sx * ox + sy * oy;
+  return out.copy(_bx).multiplyScalar(rx * sc).addScaledVector(_by, ry * sc);
+}
+const easeOutBack = x => { const c1 = 1.7, c3 = c1 + 1; return 1 + c3 * Math.pow(x - 1, 3) + c1 * Math.pow(x - 1, 2); };
+const hitMeshes = [];
+let letter = 0;
+wisps.filter(w => w.interactive).forEach(w => {
+  BRANCH_SPREAD.forEach((_, k) => {
+    const name = 'Branch ' + String.fromCharCode(65 + letter++);   // Branch A, B, C ...
+    const group = new THREE.Group();
+    // small Platonic solids cycle across the nebulae; branch 0 of every nebula is the featured one: a glowing stella octangula
+    const wi = wisps.filter(x => x.interactive).indexOf(w);
+    const featured = k === 0;
+    const shape = featured ? 'stellaOctangula' : PLATONIC_CYCLE[(wi * 3 + k) % PLATONIC_CYCLE.length];
+    const gem = new THREE.Mesh(createPolyhedronGeometry(shape, featured ? 0.42 : 0.32),
+      featured ? new THREE.MeshStandardMaterial({ color: 0xfff1c4, emissive: 0xffc857, emissiveIntensity: 1.4, flatShading: true })
+               : new THREE.MeshStandardMaterial({ color: 0xffe2a0, emissive: 0xffc870, emissiveIntensity: 0.5, flatShading: true }));
+    addEdgeHighlight(gem, featured ? 0xffffff : 0xfff4d6, featured ? 0.7 : 0.4, 1);
+    const halo = new THREE.Sprite(new THREE.SpriteMaterial({ map: glowTex, color: 0xffd36e, transparent: true, opacity: 0.8, depthWrite: false, blending: THREE.AdditiveBlending }));
+    halo.scale.setScalar(featured ? 2.8 : 1.7);
+    const hit = new THREE.Mesh(hitGeo, new THREE.MeshBasicMaterial({ visible: false }));   // generous invisible touch target
+    group.add(gem, halo, hit); group.visible = false; scene.add(group);
+    const b = { name, wisp: w, group, gem, hit, amt: 0, hot: 0, k, featured, shape };
+    hit.userData.branch = b; hitMeshes.push(hit); w.branches.push(b);
+    b.tag = addTag(name, group, { cls: 'branch', dy: 16, occlude: true, visible: () => (b.amt > 0.7 ? Math.min(1, (b.amt - 0.7) * 3.3) : 0) });
+  });
+  // faint threads from the wisp center to each branch
+  w.threadGeo = new THREE.BufferGeometry();
+  w.threadGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(18), 3).setUsage(THREE.DynamicDrawUsage));
+  w.threads = new THREE.LineSegments(w.threadGeo, new THREE.LineBasicMaterial({ color: 0xffd36e, transparent: true, opacity: 0, depthWrite: false, blending: THREE.AdditiveBlending }));
+  w.threads.frustumCulled = false; scene.add(w.threads);
+});
+
+// Per-nebula independent state: each wisp has its own reveal { target, amt, idle }, `pinned` and `armed`.
+// pinned = opened by clicking its planet; stays open until another planet, the Star, empty space or zoom-out.
+let hoverWisp = null, hoverBranch = null, pinnedWisp = null;
+
+function revealWisp(w) { w.reveal.target = 1; w.reveal.idle = 0; }          // hover/tap open (auto-collapses later)
+function collapseWisp(w) { if (w.pinned) return; w.reveal.target = 0; w.armed = false; }
+function collapseAllUnpinned() { for (const w of wisps) if (w.interactive && !w.pinned) { w.reveal.target = 0; } }
+function pinWisp(w) {
+  if (pinnedWisp && pinnedWisp !== w) unpinAll();
+  pinnedWisp = w; w.pinned = true; w.reveal.target = 1; w.reveal.idle = 0;
+}
+function unpinAll() {
+  for (const w of wisps) if (w.pinned) { w.pinned = false; w.reveal.target = 0; }
+  pinnedWisp = null;
+}
+const anyRevealed = () => wisps.some(w => w.interactive && (w.reveal.target > 0 || w.reveal.amt > 0.01));
+
+function updateReveal(dt) {
+  for (const w of wisps) {
+    if (!w.interactive) continue;
+    const r = w.reveal;
+    const busy = modalOpen || hoverBranch?.wisp === w || hoverWisp === w;   // anything interacting keeps it open
+    if (w.pinned) { r.target = 1; r.idle = 0; }                              // pinned by its planet: never auto-collapses
+    else if (r.target > 0) { r.idle = busy ? 0 : r.idle + dt; if (r.idle > REVEAL_HOLD_SECONDS) collapseWisp(w); }
+    r.amt += (r.target - r.amt) * (1 - Math.exp(-dt * (r.target ? 3.2 : 4.5)));
+    if (Math.abs(r.amt - r.target) < 0.002) r.amt = r.target;
+    const arr = w.threadGeo.attributes.position.array;
+    w.branches.forEach((b, k) => {
+      const e = THREE.MathUtils.clamp(r.amt * 1.5 - k * 0.2, 0, 1);   // stagger
+      b.amt = r.amt === 0 ? 0 : e;
+      b.group.visible = b.amt > 0.001;
+      const s = easeOutBack(b.amt);
+      b.hot += ((b === hoverBranch ? 1 : 0) - b.hot) * (1 - Math.exp(-dt * 10));
+      branchOffset(w, k, _bo).multiplyScalar(s);
+      b.group.position.copy(w.pos).add(_bo);
+      b.group.scale.setScalar(Math.max(0.001, b.amt * (1 + b.hot * 0.4)));
+      b.gem.rotation.y += dt * 1.2;
+      b.tag.el.classList.toggle('hot', b.hot > 0.5);
+      arr.set([w.pos.x, w.pos.y, w.pos.z, b.group.position.x, b.group.position.y, b.group.position.z], k * 6);
+    });
+    w.threadGeo.attributes.position.needsUpdate = true;
+    w.threads.material.opacity = 0.35 * r.amt;
+    w.threads.visible = r.amt > 0.001;
+  }
+}
+
+/* =====================================================================
+   SECTION 8 — MODALS (one shared dialog)
+   Close with the X, Esc, or a click on the backdrop.
+   ===================================================================== */
+const modal = document.getElementById('modal'), modalTitle = document.getElementById('modal-title'), modalBody = document.getElementById('modal-body');
+let modalOpen = false, lastFocus = null, openedAt = 0;
+function openModal({ title, paragraphs, large = false }) {
+  modalTitle.textContent = title;
+  modalBody.replaceChildren(...paragraphs.map(t => Object.assign(document.createElement('p'), { textContent: t })));
+  modal.classList.toggle('large', large);
+  lastFocus = document.activeElement;
+  modal.classList.add('open'); modal.setAttribute('aria-hidden', 'false'); modalOpen = true; openedAt = performance.now();
+  modal.querySelector('.x').focus({ preventScroll: true });
+}
+function closeModal() {
+  if (!modalOpen) return;
+  modal.classList.remove('open'); modal.setAttribute('aria-hidden', 'true'); modalOpen = false;
+  lastFocus?.focus?.({ preventScroll: true });
+}
+modal.addEventListener('click', e => {
+  if (performance.now() - openedAt < 400) return;   // a touch tap that opened the modal fires a trailing click on the backdrop; ignore it
+  if (e.target.closest('[data-close]')) closeModal();
+});
+addEventListener('keydown', e => { if (e.key === 'Escape') { if (modalOpen) closeModal(); else if ((view === 'closeup' || view === 'planet') && landed) zoomOut(); } });
+
+/* =====================================================================
+   SECTION 9 — CARD CAROUSEL (HTML/CSS overlay)
+   Click a side card to bring it front. Click the front card to open its modal.
+   Swipe, arrow buttons, or ← → keys to cycle.
+   ===================================================================== */
+const deck = document.getElementById('deck'), carouselEl = document.getElementById('carousel');
+let active = 0, swiped = false;
+const cardEls = CARDS.map((c, i) => {
+  const el = document.createElement('button'); el.type = 'button'; el.className = 'card';
+  el.style.setProperty('--g', `linear-gradient(145deg, ${c.a}, ${c.b})`); el.style.setProperty('--gc', c.a + '88');
+  el.innerHTML = '<span class="glyph"></span><span class="label"></span>'; el.querySelector('.label').textContent = c.label;
+  el.addEventListener('click', () => {
+    if (swiped) return;
+    if (i === active) openModal({ title: c.label, paragraphs: PLACEHOLDER_LONG, large: true }); else { active = i; layoutCards(); }
+  });
+  deck.appendChild(el); return el;
+});
+function layoutCards() {
+  const n = CARDS.length;
+  cardEls.forEach((el, i) => {
+    let off = ((i - active) % n + n) % n; if (off > n / 2) off -= n;      // shortest signed distance from the front card
+    const abs = Math.abs(off), shown = abs <= 1;
+    el.style.setProperty('--off', off); el.style.setProperty('--abs', Math.min(abs, 2));
+    el.style.zIndex = 10 - abs; el.style.opacity = shown ? 1 : 0; el.style.pointerEvents = shown ? 'auto' : 'none';
+    el.tabIndex = shown ? 0 : -1; el.dataset.front = String(off === 0);
+  });
+}
+const cycle = d => { active = (active + d + CARDS.length) % CARDS.length; layoutCards(); };
+document.getElementById('prev').addEventListener('click', () => cycle(-1));
+document.getElementById('next').addEventListener('click', () => cycle(1));
+addEventListener('keydown', e => { if (modalOpen || !landed || view !== 'closeup') return; if (e.key === 'ArrowLeft') cycle(-1); if (e.key === 'ArrowRight') cycle(1); });
+let swipeStart = null;   // swipe on the deck (pointer events work for mouse and touch)
+deck.addEventListener('pointerdown', e => { swipeStart = { x: e.clientX, id: e.pointerId }; swiped = false; });
+deck.addEventListener('pointerup', e => {
+  if (!swipeStart) return; const dx = e.clientX - swipeStart.x; swipeStart = null;
+  if (Math.abs(dx) > 40) { swiped = true; cycle(dx < 0 ? 1 : -1); setTimeout(() => (swiped = false), 60); }
+});
+layoutCards();
+
+/* =====================================================================
+   SECTION 10 — INPUT (pointer events + raycasting)
+   Mouse: hover reveals. Touch: tap reveals. Drag (orbit) never counts as a tap.
+   ===================================================================== */
+const controls = new OrbitControls(camera, renderer.domElement);
+controls.enabled = false;                    // switched on after landing
+controls.enableDamping = true; controls.dampingFactor = 0.07;
+controls.enablePan = false; controls.rotateSpeed = 0.55; controls.zoomSpeed = 0.6;
+controls.minDistance = 3.8; controls.maxDistance = 80;
+controls.minPolarAngle = 0.3; controls.maxPolarAngle = Math.PI - 0.3;
+
+const raycaster = new THREE.Raycaster(), ndc = new THREE.Vector2();
+const pointer = { x: 0, y: 0, type: 'mouse', buttons: 0, dirty: false, inside: false };
+function setNdc(x, y) { ndc.set((x / innerWidth) * 2 - 1, -(y / innerHeight) * 2 + 1); raycaster.setFromCamera(ndc, camera); }
+
+// What is under the pointer? Branch nodes win, then the Star, then wisps; the Star occludes wisps behind it.
+function pick(x, y) {
+  setNdc(x, y);
+  const live = hitMeshes.filter(m => m.parent.visible && m.userData.branch.amt > 0.6);
+  const bh = raycaster.intersectObjects(live, false)[0];
+  if (bh) return { branch: bh.object.userData.branch };
+  const starHit = raycaster.intersectObject(star.userData.hit, false)[0];
+  const planetMeshes = nodes.map(n => n.hit);
+  const ph = raycaster.intersectObjects(planetMeshes, false)[0];
+  const starBody0 = raycaster.intersectObject(star, false)[0];
+  if (ph && (!starBody0 || ph.distance < starBody0.distance)) return { planet: nodes.find(n => n.hit === ph.object) };
+  const hits = raycaster.intersectObjects(wisps.filter(w => w.interactive).map(w => w.mesh), false);
+  // a nebula drawn in front of the Star wins over the Star (the Star's tap sphere is generous, so this matters on screen overlap)
+  const starBody = raycaster.intersectObject(star, false)[0];
+  for (const h of hits) {            // nearest first
+    if (starBody && starBody.distance < h.distance) continue;
+    if (Math.hypot(h.uv.x - 0.5, h.uv.y - 0.5) > WISP_HIT_RADIUS) continue;   // ignore the transparent corners
+    return { wisp: wisps.find(w => w.mesh === h.object) };
+  }
+  if (starHit) return { star: true };
+  return {};
+}
+function openBranch(b) { openModal({ title: b.name, paragraphs: [PLACEHOLDER] }); }
+
+const canvas = renderer.domElement;
+let down = null;
+canvas.addEventListener('pointermove', e => { Object.assign(pointer, { x: e.clientX, y: e.clientY, type: e.pointerType, buttons: e.buttons, dirty: true, inside: true }); });
+canvas.addEventListener('pointerleave', () => { pointer.inside = false; hoverWisp = null; hoverBranch = null; stage.classList.remove('pointing'); });
+canvas.addEventListener('pointerdown', e => { down = { x: e.clientX, y: e.clientY, t: e.timeStamp }; if (!landed) skipIntro(); });
+canvas.addEventListener('pointerup', e => {
+  if (!down || !landed || modalOpen || transition) { down = null; return; }
+  const moved = Math.hypot(e.clientX - down.x, e.clientY - down.y), dur = e.timeStamp - down.t;   // event timestamps, so a slow frame can't turn a tap into a "hold"
+  down = null;
+  if (moved > 8 || dur > 600) return;            // that was a drag, not a tap
+  const hit = pick(e.clientX, e.clientY);
+  if (hit.branch) openBranch(hit.branch);
+  else if (hit.planet) lockPlanet(hit.planet);
+  else if (hit.star) { if (view !== 'closeup' && !transition) zoomToStar(); }   // tap the Star -> Star close-up
+  else if (hit.wisp) { hit.wisp.armed = true; revealWisp(hit.wisp); }
+  else if (view === 'planet' || pinnedWisp) unlockToOverview();               // empty space unlocks
+  else collapseAllUnpinned();
+});
+function updateHover() {
+  if (!pointer.dirty) return; pointer.dirty = false;
+  if (!landed || modalOpen || transition || pointer.type !== 'mouse' || pointer.buttons) return;   // hover is mouse-only
+  const hit = pick(pointer.x, pointer.y);
+  hoverBranch = hit.branch || null;
+  const prevHover = hoverWisp;
+  hoverWisp = hit.wisp || hit.branch?.wisp || null;
+  for (const w of wisps) if (w !== hoverWisp) w.armed = true;       // re-arm once the pointer leaves
+  // re-entering a collapsed nebula re-arms it, even if it collapsed while the pointer was resting on it
+  if (hit.wisp && prevHover !== hit.wisp) hit.wisp.armed = true;
+  if (hit.wisp && hit.wisp.armed) revealWisp(hit.wisp);
+  else if (hit.branch) { hit.branch.wisp.reveal.idle = 0; }
+  stage.classList.toggle('pointing', !!(hit.branch || hit.wisp || hit.planet || hit.star));
+}
+
+addEventListener('resize', () => {
+  renderer.setSize(innerWidth, innerHeight); camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix();
+});
+
+/* =====================================================================
+   SECTION 12 — VIEWS: overview <-> Star close-up
+   overview : zoomed-out default. Star, all 6 satellites and the nebula wisps fit on screen. Cards hidden.
+   closeup  : tap/click the Star. Camera glides in; the card carousel appears.
+   Back out : "← Zoom out" button, or Esc when no modal is open.
+   ===================================================================== */
+let view = 'overview';            // 'overview' | 'closeup' | 'planet' (camera locked to a planet)
+let transition = null;            // { from, to, t, dur } while the camera is gliding between views
+const zoomOutBtn = document.getElementById('zoomout');
+
+// Camera distance for a view. Overview: back off until a sphere of radius VIEWS.overview.fit fits the narrower field of view.
+function viewDistance(name) {
+  const v = VIEWS[name], aspect = innerWidth / innerHeight;
+  if (v.distance) return v.distance * (aspect < 1 ? v.portraitFactor : 1);
+  const vHalf = THREE.MathUtils.degToRad(camera.fov / 2);
+  const hHalf = Math.atan(Math.tan(vHalf) * aspect);
+  return (v.fit / Math.sin(Math.min(vHalf, hHalf))) * 1.04;    // 4% margin
+}
+// Pose = camera position + look-at target. Canonical poses sit in front of the Star (az 0, slight elevation).
+const PLANET_VIEW_DISTANCE = 28;   // far enough that neighbouring planets + nebulae stay reachable while locked   // camera distance from a locked planet (frames the planet + its trailing nebula)
+let lockedPlanet = null;
+const lockPrev = new THREE.Vector3();
+function planetPose(n) {
+  const target = n.pos.clone();
+  // keep the current viewing direction, pulled to the planet-view distance
+  const dir = camera.position.clone().sub(controls.target); if (dir.lengthSq() < 1e-6) dir.set(0, 0, 1); dir.normalize();
+  return { pos: target.clone().addScaledVector(dir, PLANET_VIEW_DISTANCE * (innerWidth < innerHeight ? 1.35 : 1)), target };
+}
+function poseFor(name) {
+  if (name === 'planet' && lockedPlanet) return planetPose(lockedPlanet);
+  const target = VIEWS[name].target.clone();
+  return { pos: target.clone().add(sph(viewDistance(name), endSph.az, endSph.el)), target };
+}
+function applyPose(pose) { camera.position.copy(pose.pos); controls.target.copy(pose.target); camera.lookAt(pose.target); }
+
+function setViewUI() {
+  const close = view === 'closeup';
+  carouselEl.classList.toggle('show', close && !transition);
+  zoomOutBtn.classList.toggle('show', (close || view === 'planet') && !transition);
+}
+function startTransition(to, force = false) {
+  if (transition || (to === view && !force)) return;
+  transition = { from: { pos: camera.position.clone(), target: controls.target.clone() }, to, t: 0,
+                 dur: reducedMotion ? 0.01 : ZOOM_SECONDS };
+  if (to === 'overview' && view === 'closeup') syncSpinToStar();
+  view = to;
+  controls.enabled = false;
+  if (to !== 'planet') { unpinAll(); lockedPlanet = null; }
+  collapseAllUnpinned();
+  document.getElementById('hint').classList.remove('show');   // the hint belongs to the first overview only
+  setViewUI();
+}
+const zoomToStar = () => startTransition('closeup');
+const zoomOut = () => startTransition('overview');
+const unlockToOverview = () => startTransition('overview');
+// Click/tap a planet: pin its nebula's branches open and glide + lock the camera onto the planet.
+function lockPlanet(n) {
+  if (transition) return;
+  const w = wisps.find(w => w.interactive && w.planet === n);
+  if (w) pinWisp(w);
+  lockedPlanet = n;
+  startTransition('planet', true);
+}
+// While locked, carry camera + target along with the planet's motion; OrbitControls still orbits around it.
+function updatePlanetLock() {
+  if (view !== 'planet' || !lockedPlanet || transition) return;
+  _lockDelta.copy(lockedPlanet.pos).sub(lockPrev);
+  camera.position.add(_lockDelta); controls.target.add(_lockDelta);
+  lockPrev.copy(lockedPlanet.pos);
+}
+const _lockDelta = new THREE.Vector3();
+
+function updateTransition(dt) {
+  if (!transition) return;
+  transition.t += dt;
+  const e = easeInOutCubic(Math.min(transition.t / transition.dur, 1));
+  const dest = poseFor(transition.to);
+  camera.position.lerpVectors(transition.from.pos, dest.pos, e);
+  controls.target.lerpVectors(transition.from.target, dest.target, e);
+  camera.lookAt(controls.target);
+  if (transition.t >= transition.dur) {
+    transition = null;
+    applyPose(dest);
+    if (view === 'planet' && lockedPlanet) lockPrev.copy(lockedPlanet.pos);
+    controls.enabled = true;
+    controls.update();
+    setViewUI();
+  }
+}
+zoomOutBtn.addEventListener('click', zoomOut);
+
+/* =====================================================================
+   SECTION 13 — STAR SECTIONS
+   Overview: the Star spins slowly.
+   Close-up: the spin stops and the Star eases round so the section of the centered carousel card faces the viewer,
+             then holds still until another card is centered (or the camera orbits, which it follows).
+   Zooming out resumes the gentle spin from wherever the Star is.
+   ===================================================================== */
+let starSpin = 0;                                   // current idle yaw angle, kept continuous across view changes
+const _sq = new THREE.Quaternion(), _toCam = new THREE.Vector3(), _starPos = new THREE.Vector3(), _viewUp = new THREE.Vector3(), _aim = new THREE.Vector3();
+function sectionTargetQuat(cardIndex, out) {
+  // rotation that turns this section's local direction toward the camera
+  star.getWorldPosition(_starPos);
+  _toCam.copy(camera.position).sub(_starPos).normalize();
+  // aim the section not straight at the camera but SECTION_VIEW_TILT degrees up-screen, so the radially
+  // upright landmark is seen from the side (3/4 silhouette) instead of straight down its axis
+  _viewUp.copy(camera.up).applyQuaternion(camera.quaternion).projectOnPlane(_toCam).normalize();
+  const a = THREE.MathUtils.degToRad(SECTION_VIEW_TILT);
+  _aim.copy(_toCam).multiplyScalar(Math.cos(a)).addScaledVector(_viewUp, Math.sin(a)).normalize();
+  return out.setFromUnitVectors(SECTION_DIRS[cardIndex % SECTION_DIRS.length], _aim);
+}
+// Turn state: when the focused card (or view) changes, start an eased turn from the current orientation to the target.
+let turn = null, turnKey = '';
+const _fromQ = new THREE.Quaternion();
+function updateStarRotation(dt, t) {
+  const inCloseup = landed && (view === 'closeup');
+  if (inCloseup) {
+    const key = 'c' + active;
+    sectionTargetQuat(active, _sq);                         // follows the camera too, so the area faces the viewer
+    if (turnKey !== key) { turn = { from: star.quaternion.clone(), t: 0 }; turnKey = key; }
+    if (turn) {
+      turn.t += dt;
+      const e = easeInOutCubic(Math.min(turn.t / (reducedMotion ? 0.01 : STAR_TURN_SECONDS), 1));
+      star.quaternion.slerpQuaternions(turn.from, _sq, e);  // shortest-path slerp
+      if (e >= 1) turn = null;
+    } else {
+      star.quaternion.slerp(_sq, 1 - Math.exp(-dt * 6));     // hold: keep facing the viewer if the camera orbits
+    }
+  } else {
+    turnKey = 'o';
+    turn = null;
+    // gentle spin about the vertical axis, blended in so leaving the close-up doesn't jump
+    starSpin += dt * STAR_SPIN_SPEED;
+    _sq.setFromAxisAngle(new THREE.Vector3(0, 1, 0), starSpin);
+    star.quaternion.slerp(_sq, 1 - Math.exp(-dt * 1.4));
+  }
+  updateSectionMarkers(dt, t, inCloseup);
+}
+
+// Markers: dim in general, the focused card's area brightens and gently pulses in the close-up. Labels only in close-up, only on the front side.
+const _mw = new THREE.Vector3(), _mn = new THREE.Vector3(), _mc = new THREE.Vector3();
+function updateSectionMarkers(dt, t, inCloseup) {
+  for (const m of sectionMarkers) {
+    const isActive = inCloseup && m.i === active && !transition;
+    m.level += ((isActive ? 1 : 0) - m.level) * (1 - Math.exp(-dt * 5));
+    const pulse = isActive ? 0.5 + 0.5 * Math.sin(t * 3.2) : 0;
+    const dim = inCloseup ? 0.55 : 0.35;
+    m.ring.material.opacity = dim + m.level * (0.45 + 0.0 * pulse);
+    m.ring.material.color.copy(SECTION_COLORS[m.i]).lerp(new THREE.Color(0xffffff), m.level * 0.35 * pulse);
+    m.halo.material.opacity = 0.10 + m.level * (0.25 + 0.2 * pulse);
+    m.glow.material.opacity = 0.35 + m.level * (0.45 + 0.2 * pulse);
+    const sc = 1 + m.level * (0.18 + 0.08 * pulse);
+    m.ring.scale.setScalar(sc * FPO_SCALE);
+    for (const mat of m.fpo.userData.mats) mat.emissiveIntensity = mat.userData.baseE ?? (mat.userData.baseE = mat.emissiveIntensity) + m.level * (0.35 + 0.3 * pulse);
+    const fl = m.fpo.getObjectByName('float'); if (fl) { fl.position.y = 0.68 + 0.03 * Math.sin(t * 1.8); fl.rotation.y = t * 0.8; }
+    // label: close-up only, only if the area faces the camera
+    m.anchor.getWorldPosition(_mw);
+    _mn.copy(_mw).sub(star.position).normalize();
+    _mc.copy(camera.position).sub(_mw).normalize();
+    const facing = _mn.dot(_mc);
+    // smooth fade by how squarely the area faces the viewer; other front-facing areas stay softly visible while rotating past
+    let want = inCloseup && !transition && landed ? THREE.MathUtils.smoothstep(facing, 0.05, 0.6) : 0;
+    if (!isActive) want *= 0.62;
+    m.labelVis += (want - m.labelVis) * (1 - Math.exp(-dt * 6));
+    m.tag.el.classList.toggle('active', isActive);
+  }
+}
+
+// When leaving the close-up, continue the idle spin from the Star's current yaw so there is no snap.
+function syncSpinToStar() {
+  const e = new THREE.Euler().setFromQuaternion(star.quaternion, 'YXZ');
+  starSpin = e.y;
+}
+
+/* =====================================================================
+   SECTION 11 — INTRO + ANIMATION LOOP
+   The camera spirals in from far away and lands on the zoomed-out overview, then OrbitControls takes over.
+   ===================================================================== */
+let landed = false, introT = 0, skipping = false;
+const sph = (r, az, el) => new THREE.Vector3(r * Math.cos(el) * Math.sin(az), r * Math.sin(el), r * Math.cos(el) * Math.cos(az));
+const easeInOutCubic = x => (x < 0.5 ? 4 * x * x * x : 1 - Math.pow(-2 * x + 2, 3) / 2);
+const startSph = { r: 70, az: 0.95, el: 0.45 }, endSph = { az: 0, el: 0.16 };
+function skipIntro() { skipping = true; }
+function placeCamera(e) {
+  const end = poseFor('overview');
+  const r = Math.exp(THREE.MathUtils.lerp(Math.log(startSph.r), Math.log(viewDistance('overview')), e));
+  camera.position.copy(end.target).add(sph(r, THREE.MathUtils.lerp(startSph.az, endSph.az, e), THREE.MathUtils.lerp(startSph.el, endSph.el, e)));
+  camera.lookAt(end.target);
+}
+function land(t) {
+  landed = true; landedAt = t;
+  applyPose(poseFor('overview')); controls.enabled = true; controls.update();
+  setViewUI();
+  const hint = document.getElementById('hint'); hint.classList.add('show'); setTimeout(() => hint.classList.remove('show'), 9000);
+}
+if (reducedMotion) skipping = true;
+
+const clock = new THREE.Clock();
+renderer.setAnimationLoop(() => {
+  const dt = Math.min(clock.getDelta(), 0.05), t = clock.elapsedTime;
+
+  if (!landed) {
+    introT += dt * (skipping ? 6 : 1);
+    const e = easeInOutCubic(Math.min(introT / INTRO_SECONDS, 1));
+    placeCamera(e);
+    if (introT >= INTRO_SECONDS) land(t);
+  } else if (transition) updateTransition(dt);
+  else if (view !== 'planet') controls.update();   // locked planet view updates controls after the planets move (below)
+
+  updateStarRotation(dt, t);
+  stars.rotation.y = t * 0.004;
+  updateNodes(t);
+  if (landed && !transition && view === 'planet') { updatePlanetLock(); controls.update(); }
+  updateWisps(t, dt);
+  updateToken(t, dt);
+  updateHover();
+  updateReveal(dt);
+  updateTags();
+  renderer.render(scene, camera);
+});
+
+// Debug handle for automated checks. Safe to delete.
+window.MoNebula = {
+  get landed() { return landed; }, get view() { return view; }, get transitioning() { return !!transition; }, viewDistance, camera, star, STAR_SECTIONS, get activeCard() { return active; }, nodes, wisps, BRANCH_NEBULA, STAR_RADIUS, controls, pick,
+  sectionMarkers, FPO_SCALE, orbitReport, get lockedPlanet() { return lockedPlanet; }, get pinnedWisp() { return pinnedWisp; }, POLYHEDRA, validatePolyhedron,
+  screenOf(v) { const p = v.clone().project(camera); return { x: (p.x * 0.5 + 0.5) * innerWidth, y: (-p.y * 0.5 + 0.5) * innerHeight }; },
+};
+</script>
+</body>
+</html>

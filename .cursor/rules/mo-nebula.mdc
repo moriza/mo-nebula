@@ -1,0 +1,17 @@
+---
+description: Mo Nebula Three.js portfolio sketch rules and architecture
+alwaysApply: true
+---
+
+# Mo Nebula
+
+Read `AGENTS.md` (full brief, architecture and config map) and `TASKS.md` (task board) before changing anything.
+
+- Mo Nebula is a single-file Three.js 0.160.0 sketch, `mo-nebula.html`, with no build step. Locked baseline V.0.1, md5 `ce3afdbaf8b8c9ee7bc8499442518a52`, git tag `v0.1`.
+- Edit `mo-nebula.html` in place. Never create versioned copies like `mo-nebula-v2.html`; at most one hidden backup, `.mo-nebula.html.bak`.
+- No human figures (clothed only if any ever appear). No redundant labeling. No invented facts or stats; content stays placeholder unless the maintainer supplies it.
+- The six-legged nebula crawler cat is parked. Do not build it unless the maintainer explicitly asks.
+- Do not upload or deploy without an explicit ask.
+- Work on one task at a time and update `TASKS.md` when done.
+- Keep V.0.1 behaviour intact unless the task changes it: overview, Star close-up with card-synced Star rotation, planet camera lock with pinned branches, nebula hover branch reveal, `?token=microsoft` glow/morph, non-colliding orbits (`MoNebula.orbitReport().allOk === true`).
+- Verify on desktop 1280×800 and mobile 390×844, normal and `?token=microsoft`, with zero console/page errors. Serve with `python3 -m http.server 8793 --bind 127.0.0.1`.
